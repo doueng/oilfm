@@ -10,3 +10,8 @@ rust-version.workspace = true
 oilfm-core = { path = "../oilfm-core" }
 zgui.workspace = true
 zgui-editor.workspace = true
+trash = "5"
+
+[dev-dependencies]
+tempfile = "3"
+zgui-testkit-view = { git = "https://github.com/zortax/zgui" }
