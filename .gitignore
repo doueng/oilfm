@@ -1,3 +1,4 @@
 /target
 /.guix-profile
 /.guix-profile-*
+/vendor

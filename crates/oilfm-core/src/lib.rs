@@ -11,3 +11,4 @@ pub mod listing;
 pub mod plan;
 pub mod preview;
 pub mod session;
+pub mod uri;

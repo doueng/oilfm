@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/oilfm-core", "crates/oilfm"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +14,34 @@ rust-version = "1.93"
 # transitive crate is a version Zed built with. Move both pins together.
 [workspace.dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8", default-features = false, features = ["font-kit", "wayland"] }
+gpui_linux = { git = "https://github.com/zed-industries/zed", rev = "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8", default-features = false, features = ["wayland"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8", features = ["font-kit", "wayland"] }
+
+# Zed's crates come from vendor/zed: the pin above with patches/gpui-*.patch applied (a Wayland
+# drag source in gpui_linux). Run scripts/vendor-gpui once before building.
+[patch."https://github.com/zed-industries/zed"]
+collections = { path = "vendor/zed/crates/collections" }
+derive_refineable = { path = "vendor/zed/crates/refineable/derive_refineable" }
+gpui = { path = "vendor/zed/crates/gpui" }
+gpui_linux = { path = "vendor/zed/crates/gpui_linux" }
+gpui_macos = { path = "vendor/zed/crates/gpui_macos" }
+gpui_macros = { path = "vendor/zed/crates/gpui_macros" }
+gpui_platform = { path = "vendor/zed/crates/gpui_platform" }
+gpui_util = { path = "vendor/zed/crates/gpui_util" }
+gpui_web = { path = "vendor/zed/crates/gpui_web" }
+gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
+gpui_windows = { path = "vendor/zed/crates/gpui_windows" }
+http_client = { path = "vendor/zed/crates/http_client" }
+media = { path = "vendor/zed/crates/media" }
+perf = { path = "vendor/zed/tooling/perf" }
+refineable = { path = "vendor/zed/crates/refineable" }
+scheduler = { path = "vendor/zed/crates/scheduler" }
+sum_tree = { path = "vendor/zed/crates/sum_tree" }
+util = { path = "vendor/zed/crates/util" }
+util_macros = { path = "vendor/zed/crates/util_macros" }
+zlog = { path = "vendor/zed/crates/zlog" }
+ztracing = { path = "vendor/zed/crates/ztracing" }
+ztracing_macro = { path = "vendor/zed/crates/ztracing_macro" }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }

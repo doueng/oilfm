@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    ClipboardItem, Context, ExternalPaths, FocusHandle, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    ClipboardItem, Context, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, FocusHandle, FontWeight, Hsla, IntoElement, KeyDownEvent,
     ObjectFit, ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle,
     Window, div, img, prelude::*, px, rgb, uniform_list,
 };
@@ -70,6 +70,8 @@ pub struct FileManager {
     preview: PreviewPane,
     last_revision: Option<u64>,
     dirty: bool,
+    /// The row and position of a left press that may become a drag out of the window.
+    press: Option<(usize, Point<Pixels>)>,
 }
 
 impl FileManager {
@@ -99,6 +101,7 @@ impl FileManager {
             preview: PreviewPane::default(),
             last_revision: None,
             dirty: false,
+            press: None,
         };
         this.after_load(focus_name.as_deref());
         this
@@ -372,6 +375,61 @@ impl FileManager {
         self.after_load(None);
     }
 
+    /// A left press on a row: moves the cursor there (a double click opens it), and may start a
+    /// drag. A press inside a visual selection keeps it, so the whole selection can be dragged.
+    fn mouse_down(&mut self, row: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_some() {
+            return;
+        }
+        let in_selection = self.editor.selected_rows().is_some_and(|(a, b)| row >= a && row <= b);
+        if !in_selection {
+            self.editor.key(Key::Esc, false);
+            self.editor.goto_row(row);
+        }
+        self.press = Some((row, e.position));
+        if e.click_count == 2 {
+            self.press = None;
+            self.app(AppAction::Open, window, cx);
+        }
+        self.refresh();
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((row, at)) = self.press else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.press = None;
+            return;
+        }
+        let d = e.position - at;
+        if f32::from(d.x).abs() + f32::from(d.y).abs() < 8. {
+            return;
+        }
+        self.press = None;
+        let paths = self.drag_paths(row);
+        if paths.is_empty() {
+            self.echo = "nothing to drag: save new entries first".into();
+        } else {
+            let uris: Vec<String> = paths.iter().map(|p| oilfm_core::uri::file_uri(p)).collect();
+            self.echo = if gpui_linux::start_file_drag(&uris) {
+                format!("dragging {} item(s)", uris.len())
+            } else {
+                "dragging out needs Wayland".into()
+            };
+        }
+        cx.notify();
+    }
+
+    /// The existing entries a drag from `row` carries: the visual selection holding it, or the row.
+    pub fn drag_paths(&self, row: usize) -> Vec<PathBuf> {
+        let (top, bottom) = self.editor.selected_rows().filter(|(a, b)| row >= *a && row <= *b).unwrap_or((row, row));
+        (top..=bottom)
+            .filter_map(|r| self.session.target(&self.editor.lines()[r]))
+            .filter(|t| t.exists)
+            .map(|t| t.path)
+            .collect()
+    }
+
     /// Files dropped from another application: a copy into the current directory, confirmed
     /// like any other save.
     pub fn drop_paths(&mut self, paths: &[PathBuf]) {
@@ -426,7 +484,7 @@ impl FileManager {
     }
 
     /// One buffer line: dim id, coloured name, the cursor and the selection.
-    fn render_line(&self, row: usize) -> impl IntoElement {
+    fn render_line(&self, row: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let line = &self.editor.lines()[row];
         let (id, rest) = split_id(line);
         let plen = protect(line);
@@ -468,7 +526,17 @@ impl FileManager {
                 runs.push((String::new(), color, None, bold, false));
             }
         }
-        let mut el = div().flex().flex_row().w_full().h(px(22.)).pl_2().whitespace_nowrap();
+        let mut el = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .h(px(22.))
+            .pl_2()
+            .whitespace_nowrap()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| this.mouse_down(row, e, window, cx)),
+            );
         if on_cursor_row {
             el = el.bg(rgb(0x262637));
         }
@@ -504,8 +572,8 @@ impl Render for FileManager {
         let list = uniform_list(
             "buffer",
             count,
-            cx.processor(|this, range: std::ops::Range<usize>, _window, _cx| {
-                range.map(|row| this.render_line(row).into_any_element()).collect::<Vec<_>>()
+            cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                range.map(|row| this.render_line(row, cx).into_any_element()).collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
@@ -551,6 +619,8 @@ impl Render for FileManager {
             .id("oilfm")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _window, cx| this.mouse_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _window, _cx| this.press = None))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 this.drop_paths(paths.paths());
                 cx.notify();

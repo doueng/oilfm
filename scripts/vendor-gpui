@@ -1,0 +1,37 @@
+#!/usr/bin/env bb
+;; Puts the part of Zed that oilfm builds at vendor/zed: the workspace manifest, the GPUI crates in
+;; Cargo.lock and the two fonts GPUI embeds, at the pinned revision, with patches/gpui-*.patch
+;; applied (a Wayland drag source). Cargo tolerates the missing workspace members.
+;; Source: $ZED_SRC, else cargo's checkout of the pin, else a shallow fetch of the pin.
+;; Run from anywhere; re-running resets vendor/zed.
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(def rev "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8")
+(def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
+(def dest (str root "/vendor/zed"))
+(def keep
+  ["Cargo.toml" "assets/fonts/ibm-plex-sans" "assets/fonts/lilex"
+   "crates/collections" "crates/gpui" "crates/gpui_linux" "crates/gpui_macos" "crates/gpui_macros" "crates/gpui_platform" "crates/gpui_util" "crates/gpui_web" "crates/gpui_wgpu" "crates/gpui_windows" "crates/http_client" "crates/media" "crates/refineable" "crates/refineable/derive_refineable" "crates/scheduler" "crates/sum_tree" "crates/util" "crates/util_macros" "crates/zlog" "crates/ztracing" "crates/ztracing_macro" "tooling/perf"])
+(defn fetch []
+  (let [dir (str (fs/xdg-cache-home) "/oilfm/zed-" (subs rev 0 7))]
+    (when-not (fs/exists? (str dir "/Cargo.toml"))
+      (fs/create-dirs dir)
+      (p/shell {:dir dir} "git init -q")
+      (p/shell {:dir dir} "git fetch -q --depth 1 https://github.com/zed-industries/zed" rev)
+      (p/shell {:dir dir} "git checkout -q FETCH_HEAD"))
+    dir))
+(def src
+  (or (System/getenv "ZED_SRC")
+      (first (filter #(fs/exists? (str % "/Cargo.toml"))
+                     (fs/glob (str (fs/home) "/.cargo/git/checkouts") (str "zed-*/" (subs rev 0 7)))))
+      (fetch)))
+(fs/delete-tree dest)
+(doseq [k keep]
+  (let [from (fs/path src k) to (fs/path dest k)]
+    (fs/create-dirs (fs/parent to))
+    (if (fs/directory? from)
+      (fs/copy-tree from to {:replace-existing true})
+      (fs/copy from to))))
+(let [patches (sort (map str (fs/glob (str root "/patches") "gpui-*.patch")))]
+  (doseq [patch patches]
+    (p/shell {:dir dest} "patch -s -p1 -i" patch))
+  (println (str "vendor/zed at " (subs rev 0 10) " from " src " with " (count patches) " patch(es)")))

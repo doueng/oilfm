@@ -15,6 +15,7 @@ ui-tests = ["gpui/test-support"]
 oilfm-core = { path = "../oilfm-core" }
 gpui.workspace = true
 gpui_platform.workspace = true
+gpui_linux.workspace = true
 trash = "5"
 
 [dev-dependencies]

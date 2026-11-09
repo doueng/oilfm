@@ -231,3 +231,18 @@ fn the_cursor_never_enters_the_id() {
     fm.escape();
     assert_eq!(fm.names(), ["xfile"]);
 }
+
+#[test]
+fn a_drag_carries_the_selection_or_the_row_and_skips_unsaved_lines() {
+    let mut fm = mount(&["a", "b", "c"], &[]);
+    let root = fm.root.clone();
+    assert_eq!(fm.read(|f| f.drag_paths(1)), [root.join("b")]);
+    fm.keys("Vj");
+    assert_eq!(fm.read(|f| f.drag_paths(0)), [root.join("a"), root.join("b")]);
+    // A row outside the selection drags alone.
+    assert_eq!(fm.read(|f| f.drag_paths(2)), [root.join("c")]);
+    fm.escape();
+    fm.keys("Gonew");
+    fm.escape();
+    assert!(fm.read(|f| f.drag_paths(3)).is_empty());
+}

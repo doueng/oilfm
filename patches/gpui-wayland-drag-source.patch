@@ -1,0 +1,143 @@
+diff --git a/crates/gpui_linux/src/gpui_linux.rs b/crates/gpui_linux/src/gpui_linux.rs
+index 62d972d..2a19e1d 100644
+--- a/crates/gpui_linux/src/gpui_linux.rs
++++ b/crates/gpui_linux/src/gpui_linux.rs
+@@ -2,3 +2,5 @@
+ mod linux;
+ 
+ pub use linux::current_platform;
++#[cfg(feature = "wayland")]
++pub use linux::{URI_LIST_MIME_TYPE, start_file_drag};
+diff --git a/crates/gpui_linux/src/linux.rs b/crates/gpui_linux/src/linux.rs
+index bafdc2e..ded2105 100644
+--- a/crates/gpui_linux/src/linux.rs
++++ b/crates/gpui_linux/src/linux.rs
+@@ -20,6 +20,8 @@ pub(crate) use platform::*;
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
+ pub(crate) use wayland::*;
++#[cfg(feature = "wayland")]
++pub use wayland::{URI_LIST_MIME_TYPE, start_file_drag};
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
+ 
+diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
+index aa1e797..fe7b71a 100644
+--- a/crates/gpui_linux/src/linux/wayland.rs
++++ b/crates/gpui_linux/src/linux/wayland.rs
+@@ -9,6 +9,7 @@ mod window;
+ pub mod layer_shell;
+ 
+ pub(crate) use client::*;
++pub use client::{URI_LIST_MIME_TYPE, start_file_drag};
+ 
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+ 
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index b65a203..9e52448 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -293,6 +293,60 @@ pub(crate) enum PendingActivation {
+ #[derive(Clone)]
+ pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
+ 
++thread_local! {
++    /// The Wayland client of this (the main) thread, for [`start_file_drag`].
++    static CURRENT_CLIENT: RefCell<Weak<RefCell<WaylandClientState>>> = RefCell::new(Weak::new());
++}
++
++/// What a drag started by [`start_file_drag`] offers: `text/uri-list`.
++pub(crate) struct DragSourceData {
++    uri_list: Vec<u8>,
++}
++
++/// The MIME type of a file drag.
++pub const URI_LIST_MIME_TYPE: &str = "text/uri-list";
++
++/// Starts a Wayland drag of files out of the window under the pointer, while a mouse button is
++/// held: other applications see `text/uri-list` with the given `file://` URIs. Call it from a
++/// mouse-move handler during a press. Returns false when there is no Wayland client on this
++/// thread, no pressed button over one of its windows, or no data device.
++pub fn start_file_drag(uris: &[String]) -> bool {
++    let Some(client) = CURRENT_CLIENT.with(|c| c.borrow().upgrade()) else {
++        return false;
++    };
++    let Ok(state) = client.try_borrow_mut() else {
++        return false;
++    };
++    let (Some(manager), Some(device), Some(window), Some(_)) = (
++        state.globals.data_device_manager.clone(),
++        state.data_device.clone(),
++        state.mouse_focused_window.clone(),
++        state.button_pressed,
++    ) else {
++        return false;
++    };
++    if uris.is_empty() {
++        return false;
++    }
++    let mut uri_list = String::new();
++    for uri in uris {
++        uri_list.push_str(uri);
++        uri_list.push_str("\r\n");
++    }
++    let serial = state.serial_tracker.get(SerialKind::MousePress);
++    let source = manager.create_data_source(
++        &state.globals.qh,
++        DragSourceData {
++            uri_list: uri_list.into_bytes(),
++        },
++    );
++    source.offer(URI_LIST_MIME_TYPE.to_string());
++    source.set_actions(DndAction::Copy);
++    let surface = window.surface();
++    device.start_drag(Some(&source), &surface, None, serial);
++    true
++}
++
+ impl WaylandClientStatePtr {
+     pub fn get_client(&self) -> Rc<RefCell<WaylandClientState>> {
+         self.0
+@@ -671,6 +725,7 @@ impl WaylandClient {
+             .insert(handle)
+             .unwrap();
+ 
++        CURRENT_CLIENT.with(|c| *c.borrow_mut() = Rc::downgrade(&state));
+         Self(state)
+     }
+ }
+@@ -2367,6 +2422,34 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
+     }
+ }
+ 
++impl Dispatch<wl_data_source::WlDataSource, DragSourceData> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        data_source: &wl_data_source::WlDataSource,
++        event: wl_data_source::Event,
++        data: &DragSourceData,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            wl_data_source::Event::Send { mime_type, fd } => {
++                if mime_type == URI_LIST_MIME_TYPE {
++                    let bytes = data.uri_list.clone();
++                    // A pipe holds 64 KiB; write from a thread so a slow reader never blocks the UI.
++                    std::thread::spawn(move || {
++                        use std::io::Write as _;
++                        std::fs::File::from(fd).write_all(&bytes).log_err();
++                    });
++                }
++            }
++            wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished => {
++                data_source.destroy();
++            }
++            _ => {}
++        }
++    }
++}
++
+ impl Dispatch<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1, ()>
+     for WaylandClientStatePtr
+ {
