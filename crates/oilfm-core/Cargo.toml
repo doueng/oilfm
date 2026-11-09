@@ -1,0 +1,13 @@
+[package]
+name = "oilfm-core"
+description = "Listing model, operation planner and executor for oilfm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
