@@ -3,8 +3,11 @@ resolver = "3"
 members = ["crates/oilfm-core", "crates/oilfm"]
 
 [workspace.dependencies]
-# Pinned on purpose: zgui is 0.x and changes often. Move the rev in its own commit.
-zgui = { git = "https://github.com/zortax/zgui", rev = "80baa3c7cb0fbbe1c058f10059e076e41c0a1b9a" }
+# zgui is 0.x and changes often. Both are pinned by Cargo.lock, not by `rev`: zgui-editor names
+# zgui by plain git URL, and a `rev` here would make a second, incompatible copy of zgui. Move the
+# lock on purpose with `cargo update -p zgui`, in its own commit.
+zgui = { git = "https://github.com/zortax/zgui" }
+zgui-editor = { git = "https://github.com/zortax/zgui-editor" }
 
 [workspace.package]
 version = "0.1.0"
