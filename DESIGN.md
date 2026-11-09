@@ -74,8 +74,10 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
 
 - Plain vim editing from oilfm-core's editor: i/a/o, dd, yy, p, cw, ciw, visual,
   u, Ctrl+r, `/`.
-- Enter or `l`: open the entry. A dir opens in place, a file goes to xdg-open.
-- `-` or `h`: parent dir, as in oil and evil dired-jump.
+- `l` or Enter: open the entry. A dir opens in place, a file goes to xdg-open.
+- `h` or `-`: parent dir with the cursor on the dir you left, as in ranger, lf, yazi, oil and
+  evil dired-jump. So `h` and `l` don't move by character in normal mode; the arrow keys
+  still do, and visual mode, operators (`dl`, `ch`) and insert mode keep `h` and `l` as usual.
 - `_`: start dir. `~`: home.
 - `g.`: hidden files on or off. `gs`: change sort. `gp` or Ctrl+p: preview on or off.
 - `gx`: open externally. `gy`: copy the path. `g?`: help.

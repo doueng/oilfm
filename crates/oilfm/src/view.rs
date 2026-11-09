@@ -728,8 +728,9 @@ fn open_external(path: &Path) {
 
 fn help() -> Panel {
     let keys = [
-        ("Enter", "open: a directory here, a file in its application"),
-        ("-  _  ~", "parent, start directory, home"),
+        ("l  Enter", "open: a directory here, a file in its application"),
+        ("h  -", "parent directory, with the cursor on the one you left"),
+        ("_  ~", "start directory, home"),
         ("edit a name", "rename (cw, ciw, A, r…); o / O adds a line, end it with / for a directory"),
         ("dd … p", "move, across directories too; yy … p copies; V selects lines"),
         (":w  Ctrl-s", "save: shows the planned operations, y applies them"),

@@ -552,6 +552,13 @@ impl Editor {
             return action.map_or(Outcome::Handled, Outcome::App);
         }
 
+        // Typed h and l walk the tree, as in ranger, lf and yazi; the arrow keys, Backspace,
+        // visual mode and a waiting operator (dl, ch) keep them as character motions.
+        if matches!(key, Key::Char('h' | 'l')) && !visual && self.pending.op.is_none() {
+            self.pending = Pending::default();
+            return Outcome::App(if c == 'h' { AppAction::Parent } else { AppAction::Open });
+        }
+
         // Motions.
         if let Some(outcome) = self.motion_key(c) {
             return outcome;
@@ -1097,6 +1104,23 @@ mod tests {
     }
 
     #[test]
+    fn h_and_l_walk_the_tree_only_in_idle_normal_mode() {
+        let mut e = ed("/001 abc\n");
+        assert_eq!(keys(&mut e, "3l"), [Outcome::App(AppAction::Open)]);
+        assert_eq!(keys(&mut e, "$"), []);
+        assert_eq!(e.key(Key::Left, false), Outcome::Handled, "arrows still move the cursor");
+        assert_eq!(e.cursor().1, 6, "on b, after the hidden id");
+        assert_eq!(keys(&mut e, "dl"), [], "an operator takes l as a motion");
+        assert_eq!(e.text(), "/001 ac\n");
+        assert_eq!(keys(&mut e, "vh"), [], "visual mode keeps h as a motion");
+        e.key(Key::Esc, false);
+        assert_eq!(keys(&mut e, "Ahl"), [], "insert mode types h and l");
+        e.key(Key::Esc, false);
+        assert_eq!(e.text(), "/001 achl\n");
+        assert_eq!(keys(&mut e, "h"), [Outcome::App(AppAction::Parent)]);
+    }
+
+    #[test]
     fn oil_keys_and_command_line() {
         let mut e = ed("/001 a\n");
         assert_eq!(keys(&mut e, "-"), [Outcome::App(AppAction::Parent)]);
@@ -1104,6 +1128,8 @@ mod tests {
         assert_eq!(keys(&mut e, "gd"), [Outcome::App(AppAction::Drag)]);
         assert_eq!(keys(&mut e, "d-"), [], "an operator is waiting, so - is not the parent");
         assert_eq!(e.key(Key::Enter, false), Outcome::App(AppAction::Open));
+        assert_eq!(keys(&mut e, "h"), [Outcome::App(AppAction::Parent)]);
+        assert_eq!(keys(&mut e, "l"), [Outcome::App(AppAction::Open)]);
         keys(&mut e, ":wq");
         assert_eq!(e.cmdline().as_deref(), Some(":wq"));
         assert_eq!(e.key(Key::Enter, false), Outcome::App(AppAction::Command("wq".into())));

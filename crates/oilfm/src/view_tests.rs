@@ -221,6 +221,20 @@ fn a_drop_is_confirmed_then_copied_in() {
 }
 
 #[test]
+fn l_enters_the_folder_and_h_returns_to_it() {
+    let mut fm = mount(&["a", "z"], &["one", "two"]);
+    assert_eq!(fm.names(), ["one/", "two/", "a", "z"]);
+    fm.keys("jl");
+    assert!(fm.read(|f| f.session.current.ends_with("two")));
+    fm.keys("Ahl");
+    fm.escape();
+    assert_eq!(fm.names(), ["hl"], "insert mode types h and l");
+    fm.keys("ddh");
+    assert_eq!(fm.read(|f| f.session.current.clone()), fm.root);
+    assert!(fm.line().ends_with(" two/"), "the cursor is on the folder left: {}", fm.line());
+}
+
+#[test]
 fn the_cursor_never_enters_the_id() {
     let mut fm = mount(&["file"], &[]);
     fm.keys("0");
