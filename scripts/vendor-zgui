@@ -1,0 +1,16 @@
+#!/bin/sh
+# Puts zgui at vendor/zgui: upstream at a pinned commit, with patches/zgui-*.patch applied.
+# Run from the repository root. Re-running resets vendor/zgui to that state.
+set -eu
+ZGUI_URL=https://github.com/zortax/zgui
+ZGUI_COMMIT=80baa3c7cb0fbbe1c058f10059e076e41c0a1b9a
+if [ ! -d vendor/zgui/.git ]; then
+    git clone --filter=blob:none "$ZGUI_URL" vendor/zgui
+fi
+git -C vendor/zgui fetch -q origin "$ZGUI_COMMIT" 2>/dev/null || true
+git -C vendor/zgui checkout -q --force "$ZGUI_COMMIT"
+git -C vendor/zgui clean -qfd
+for p in patches/zgui-*.patch; do
+    git -C vendor/zgui apply "../../$p"
+done
+echo "vendor/zgui at ${ZGUI_COMMIT} with $(ls patches/zgui-*.patch | wc -l) patch(es)"

@@ -1,13 +1,23 @@
 [workspace]
 resolver = "3"
 members = ["crates/oilfm-core", "crates/oilfm"]
+# vendor/zgui is its own workspace; without this its crates would join this one.
+exclude = ["vendor"]
 
 [workspace.dependencies]
-# zgui is 0.x and changes often. Both are pinned by Cargo.lock, not by `rev`: zgui-editor names
-# zgui by plain git URL, and a `rev` here would make a second, incompatible copy of zgui. Move the
-# lock on purpose with `cargo update -p zgui`, in its own commit.
-zgui = { git = "https://github.com/zortax/zgui" }
+# zgui is used from vendor/zgui: upstream at the commit in scripts/vendor-zgui, with the patches in
+# patches/ applied (a Wayland drag source). Run scripts/vendor-zgui once before building.
+zgui = { path = "vendor/zgui/crates/zgui" }
+# zgui-editor is pinned by Cargo.lock. It names zgui by git URL; the [patch] below points those
+# names at the same vendored crates, so there is one zgui in the build.
 zgui-editor = { git = "https://github.com/zortax/zgui-editor" }
+
+[patch."https://github.com/zortax/zgui"]
+zgui = { path = "vendor/zgui/crates/zgui" }
+zgui-interned = { path = "vendor/zgui/crates/zgui-interned" }
+zgui-css = { path = "vendor/zgui/crates/zgui-css" }
+zgui-text-style = { path = "vendor/zgui/crates/zgui-text-style" }
+zgui-testkit-view = { path = "vendor/zgui/crates/zgui-testkit-view" }
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,298 @@
+diff --git a/crates/zgui-platform-wayland/src/capabilities.rs b/crates/zgui-platform-wayland/src/capabilities.rs
+index 6632c97..1400873 100644
+--- a/crates/zgui-platform-wayland/src/capabilities.rs
++++ b/crates/zgui-platform-wayland/src/capabilities.rs
+@@ -21,10 +21,9 @@ pub fn of(offered: Offered) -> PlatformCapabilities {
+     } else {
+         Vec::new()
+     };
+-    // Starting a drag towards another application is the other half of the same protocol and is
+-    // not spoken yet. Declared absent rather than present-and-broken: a draggable control that
+-    // offers itself and then never starts anything is worse than one that does not offer itself.
+-    capabilities.drag_source = false;
++    // Starting a drag towards another application is the other half of the same device: files,
++    // offered as a uri-list, through `Clipboard::start_drag`.
++    capabilities.drag_source = offered.clipboard;
+     capabilities.clipboard_formats = if offered.clipboard {
+         vec![ClipboardFormat::Text]
+     } else {
+diff --git a/crates/zgui-platform-wayland/src/clipboard/mod.rs b/crates/zgui-platform-wayland/src/clipboard/mod.rs
+index 139381a..a78fdb3 100644
+--- a/crates/zgui-platform-wayland/src/clipboard/mod.rs
++++ b/crates/zgui-platform-wayland/src/clipboard/mod.rs
+@@ -126,6 +126,10 @@ impl Clipboard for WaylandClipboard {
+     fn clear(&self, kind: ClipboardKind) -> Result<(), ClipboardError> {
+         self.selections.take_selection(kind, None)
+     }
++
++    fn start_drag(&self, paths: Vec<std::path::PathBuf>) -> Result<(), ClipboardError> {
++        self.selections.start_drag(paths)
++    }
+ }
+ 
+ /// Where a clipboard answer goes.
+diff --git a/crates/zgui-platform-wayland/src/clipboard/selection.rs b/crates/zgui-platform-wayland/src/clipboard/selection.rs
+index fc8f56c..c3c7381 100644
+--- a/crates/zgui-platform-wayland/src/clipboard/selection.rs
++++ b/crates/zgui-platform-wayland/src/clipboard/selection.rs
+@@ -4,14 +4,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
+ 
+ use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+ use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
+-use smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource;
++use smithay_client_toolkit::data_device_manager::data_source::{CopyPasteSource, DragSource};
+ use smithay_client_toolkit::data_device_manager::{ReadPipe, WritePipe};
+ use smithay_client_toolkit::primary_selection::PrimarySelectionManagerState;
+ use smithay_client_toolkit::primary_selection::device::PrimarySelectionDevice;
+ use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource;
+ use smithay_client_toolkit::reexports::client::Connection;
+ use smithay_client_toolkit::reexports::client::QueueHandle;
++use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
+ use smithay_client_toolkit::reexports::client::protocol::wl_data_source::WlDataSource;
++use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
+ use smithay_client_toolkit::reexports::protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
+ use zgui_platform::{ClipboardData, ClipboardError, ClipboardKind, ClipboardSerial, Waker};
+ 
+@@ -45,6 +47,10 @@ struct Inner {
+     serial: Option<u32>,
+     /// What this application has put on each clipboard.
+     held: [Option<Held>; 2],
++    /// The pointer press still held, and the surface it landed on: what a drag starts from.
++    press: Option<(u32, WlSurface)>,
++    /// The drag this application started and is serving, while it lasts.
++    dragged: Option<(DragSource, zgui_vocab::SharedString)>,
+ }
+ 
+ /// The ordinary clipboard's objects.
+@@ -151,6 +157,34 @@ impl core::fmt::Debug for Inner {
+     }
+ }
+ 
++#[cfg(test)]
++mod uri_list_tests {
++    #[test]
++    fn paths_become_crlf_file_uris() {
++        let list = super::uri_list(&["/home/u/a b.pdf".into(), "/tmp/å".into()]);
++        assert_eq!(list, "file:///home/u/a%20b.pdf\r\nfile:///tmp/%C3%A5\r\n");
++    }
++}
++
++/// `paths` as a `text/uri-list`: one `file://` URI per line, each line ended by CRLF, every
++/// byte outside the unreserved set percent-encoded.
++pub fn uri_list(paths: &[std::path::PathBuf]) -> String {
++    use std::os::unix::ffi::OsStrExt;
++    let mut list = String::new();
++    for path in paths {
++        list.push_str("file://");
++        for &byte in path.as_os_str().as_bytes() {
++            if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
++                list.push(byte as char);
++            } else {
++                list.push_str(&format!("%{byte:02X}"));
++            }
++        }
++        list.push_str("\r\n");
++    }
++    list
++}
++
+ impl Selections {
+     /// Records the connection and the queue everything is made on.
+     pub(crate) fn attach(
+@@ -187,6 +221,58 @@ impl Selections {
+         self.lock().serial = Some(serial);
+     }
+ 
++    /// Records a pointer button going down on `surface`.
++    pub(crate) fn pointer_pressed(&self, serial: u32, surface: WlSurface) {
++        let mut inner = self.lock();
++        inner.serial = Some(serial);
++        inner.press = Some((serial, surface));
++    }
++
++    /// Records the button coming back up: no drag can start from that press any more.
++    pub(crate) fn pointer_released(&self) {
++        self.lock().press = None;
++    }
++
++    /// Starts dragging `paths` out of the window, from the press still held.
++    ///
++    /// Offered as `text/uri-list`, which is what a browser's upload field and every file manager
++    /// read, and as plain text for a target that only takes text. Copy only: this application
++    /// cannot learn whether a move's target took responsibility for what it was handed.
++    pub(crate) fn start_drag(&self, paths: Vec<std::path::PathBuf>) -> Result<(), ClipboardError> {
++        let mut inner = self.lock();
++        let (serial, surface) = inner.press.clone().ok_or_else(|| {
++            ClipboardError::Backend("a drag starts only from a pointer press that is still held".into())
++        })?;
++        let qh = inner
++            .qh
++            .clone()
++            .ok_or_else(|| ClipboardError::Backend("the loop has not started".into()))?;
++        let standard = inner
++            .standard
++            .as_ref()
++            .ok_or_else(|| ClipboardError::Backend("this seat has no data device".into()))?;
++        let payload = uri_list(&paths);
++        let source = standard.manager.create_drag_and_drop_source(
++            &qh,
++            ["text/uri-list", "text/plain;charset=utf-8", "text/plain"],
++            DndAction::Copy,
++        );
++        source.start_drag(&standard.device, &surface, None, serial);
++        inner.dragged = Some((source, payload.into()));
++        if let Some(conn) = &inner.conn {
++            let _ = conn.flush();
++        }
++        Ok(())
++    }
++
++    /// Lets go of the drag this application started, once it has been dropped or cancelled.
++    pub(crate) fn drag_ended(&self, source: &WlDataSource) {
++        let mut inner = self.lock();
++        if inner.dragged.as_ref().is_some_and(|(dragged, _)| dragged.inner() == source) {
++            inner.dragged = None;
++        }
++    }
++
+     /// What this application has put on `kind`, when it is the owner.
+     pub fn owned(&self, kind: ClipboardKind) -> Option<zgui_vocab::SharedString> {
+         self.lock().held[index(kind)]
+@@ -197,6 +283,9 @@ impl Selections {
+     /// Gives up ownership of `kind`, because the compositor gave it to somebody else.
+     pub(crate) fn lost(&self, source: &WlDataSource) {
+         let mut inner = self.lock();
++        if inner.dragged.as_ref().is_some_and(|(dragged, _)| dragged.inner() == source) {
++            inner.dragged = None;
++        }
+         for held in &mut inner.held {
+             if matches!(held.as_ref().map(|held| &held.source), Some(Source::Standard(owned)) if owned.inner() == source)
+             {
+@@ -221,10 +310,18 @@ impl Selections {
+     /// On a thread, because the destination is another process and a destination that stops
+     /// reading would otherwise hold the loop for as long as it liked.
+     pub(crate) fn serve(&self, source: &WlDataSource, destination: WritePipe) {
+-        let text = self.lock().held.iter().flatten().find_map(|held| {
+-            matches!(&held.source, Source::Standard(owned) if owned.inner() == source)
+-                .then(|| held.text.clone())
++        let inner = self.lock();
++        let dragged = inner
++            .dragged
++            .as_ref()
++            .and_then(|(dragged, payload)| (dragged.inner() == source).then(|| payload.clone()));
++        let text = dragged.or_else(|| {
++            inner.held.iter().flatten().find_map(|held| {
++                matches!(&held.source, Source::Standard(owned) if owned.inner() == source)
++                    .then(|| held.text.clone())
++            })
+         });
++        drop(inner);
+         serve_bytes(text, destination);
+     }
+ 
+diff --git a/crates/zgui-platform-wayland/src/driver/data.rs b/crates/zgui-platform-wayland/src/driver/data.rs
+index 20a5505..c70756f 100644
+--- a/crates/zgui-platform-wayland/src/driver/data.rs
++++ b/crates/zgui-platform-wayland/src/driver/data.rs
+@@ -169,8 +169,10 @@ impl DataSourceHandler for WaylandState {
+         &mut self,
+         _conn: &Connection,
+         _qh: &QueueHandle<Self>,
+-        _source: &WlDataSource,
++        source: &WlDataSource,
+     ) {
++        // The target has what it asked for; the source can go.
++        self.clipboard.selections().drag_ended(source);
+     }
+ 
+     fn action(
+diff --git a/crates/zgui-platform-wayland/src/driver/input.rs b/crates/zgui-platform-wayland/src/driver/input.rs
+index 1b24813..7fd2abb 100644
+--- a/crates/zgui-platform-wayland/src/driver/input.rs
++++ b/crates/zgui-platform-wayland/src/driver/input.rs
+@@ -499,6 +499,9 @@ impl WaylandState {
+             } => {
+                 self.seat.serials.pressed(*serial);
+                 self.link.pressed(*serial);
++                self.clipboard
++                    .selections()
++                    .pointer_pressed(*serial, event.surface.clone());
+                 Some((PointerAction::Pressed, Some(button::button(*code))))
+             }
+             PointerEventKind::Release {
+@@ -507,6 +510,7 @@ impl WaylandState {
+                 ..
+             } => {
+                 self.observed(*serial);
++                self.clipboard.selections().pointer_released();
+                 Some((PointerAction::Released, Some(button::button(*code))))
+             }
+             PointerEventKind::Axis {
+diff --git a/crates/zgui-platform/src/clipboard/mod.rs b/crates/zgui-platform/src/clipboard/mod.rs
+index f6c0c35..92da1da 100644
+--- a/crates/zgui-platform/src/clipboard/mod.rs
++++ b/crates/zgui-platform/src/clipboard/mod.rs
+@@ -63,6 +63,19 @@ pub trait Clipboard {
+ 
+     /// Empties the clipboard.
+     fn clear(&self, kind: ClipboardKind) -> Result<(), ClipboardError>;
++
++    /// Starts dragging `paths` out of the window, towards whatever application the user drops
++    /// them on, from the pointer press that is still held.
++    ///
++    /// Shares the clipboard's object because it is the same device on the desktops that have it:
++    /// an outbound drag is a data source offered by drag rather than by selection. A backend
++    /// without one refuses, which
++    /// [`PlatformCapabilities::drag_source`](crate::PlatformCapabilities::drag_source) says in
++    /// advance.
++    fn start_drag(&self, paths: Vec<std::path::PathBuf>) -> Result<(), ClipboardError> {
++        let _ = paths;
++        Err(ClipboardError::UnsupportedFormat(ClipboardFormat::FileList))
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/zgui-runtime/src/clipboard.rs b/crates/zgui-runtime/src/clipboard.rs
+index ba7971b..6922714 100644
+--- a/crates/zgui-runtime/src/clipboard.rs
++++ b/crates/zgui-runtime/src/clipboard.rs
+@@ -49,6 +49,11 @@ enum ClipboardRequest {
+         /// What to call with the answer.
+         then: ReadCallback,
+     },
++    /// Drag these files out of the window, from the press still held.
++    Drag {
++        /// What is dragged.
++        paths: Vec<std::path::PathBuf>,
++    },
+ }
+ 
+ /// The desktop's clipboards.
+@@ -118,6 +123,15 @@ impl Clipboards {
+         });
+     }
+ 
++    /// Starts dragging `paths` out of the window to another application, as `text/uri-list`.
++    ///
++    /// Call it from a pointer handler while the button is still held — a desktop starts a drag
++    /// only from the press that is grabbing the pointer. Where the platform has no outbound drag
++    /// ([`PlatformCapabilities::drag_source`](zgui_platform::PlatformCapabilities)) it does nothing.
++    pub fn start_file_drag(&self, paths: Vec<std::path::PathBuf>) {
++        self.push(ClipboardRequest::Drag { paths });
++    }
++
+     /// Reads `kind`, and calls `then` with what was on it.
+     ///
+     /// The callback runs later, on the UI thread, once the desktop has answered. It is given `None`
+@@ -204,6 +218,11 @@ impl Clipboards {
+                         tracing::debug!(?kind, ?error, "this desktop did not take the copy");
+                     }
+                 }
++                ClipboardRequest::Drag { paths } => {
++                    if let Err(error) = cx.clipboard().start_drag(paths) {
++                        tracing::debug!(?error, "this desktop did not start the drag");
++                    }
++                }
+                 ClipboardRequest::Clear { kind } => {
+                     if let Err(error) = cx.clipboard().clear(kind) {
+                         tracing::debug!(?kind, ?error, "this desktop did not empty the clipboard");
