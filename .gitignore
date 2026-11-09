@@ -1,2 +1,3 @@
 /target
-/vendor/zgui
+/.guix-profile
+/.guix-profile-*

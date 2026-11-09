@@ -1,26 +1,23 @@
 [workspace]
 resolver = "3"
 members = ["crates/oilfm-core", "crates/oilfm"]
-# vendor/zgui is its own workspace; without this its crates would join this one.
-exclude = ["vendor"]
-
-[workspace.dependencies]
-# zgui is used from vendor/zgui: upstream at the commit in scripts/vendor-zgui, with the patches in
-# patches/ applied (a Wayland drag source). Run scripts/vendor-zgui once before building.
-zgui = { path = "vendor/zgui/crates/zgui" }
-# zgui-editor is pinned by Cargo.lock. It names zgui by git URL; the [patch] below points those
-# names at the same vendored crates, so there is one zgui in the build.
-zgui-editor = { git = "https://github.com/zortax/zgui-editor" }
-
-[patch."https://github.com/zortax/zgui"]
-zgui = { path = "vendor/zgui/crates/zgui" }
-zgui-interned = { path = "vendor/zgui/crates/zgui-interned" }
-zgui-css = { path = "vendor/zgui/crates/zgui-css" }
-zgui-text-style = { path = "vendor/zgui/crates/zgui-text-style" }
-zgui-testkit-view = { path = "vendor/zgui/crates/zgui-testkit-view" }
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.90"
+rust-version = "1.93"
+
+# GPUI is pinned to the Zed revision dusk uses (desktop/build/dusk in the guix repo): the last one
+# whose toolchain matches Guix's Rust (1.93). Cargo.lock started from dusk's lockfile, so every
+# transitive crate is a version Zed built with. Move both pins together.
+[workspace.dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8", default-features = false, features = ["font-kit", "wayland"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "7f7520b98ed1a0ce03dab1d5ddcb87163f1bcdb8", features = ["font-kit", "wayland"] }
+
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
+calloop = { git = "https://github.com/zed-industries/calloop" }
+
+[profile.release]
+debug = "line-tables-only"

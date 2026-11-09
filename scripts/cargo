@@ -1,0 +1,18 @@
+#!/usr/bin/env bb
+;; Runs cargo in the build profile, the way dusk builds: the binary's RUNPATH points at
+;; .guix-profile/lib, so dlopen'ed libraries (libwayland-client, libvulkan) and the Vulkan
+;; drivers come from that profile without LD_LIBRARY_PATH leaking into programs oilfm opens.
+;; Usage: scripts/cargo build --release | scripts/cargo test ...
+(require '[babashka.fs :as fs] '[babashka.process :as p])
+(let [root (str (fs/parent (fs/parent (fs/absolutize *file*))))
+      profile (str root "/.guix-profile")]
+  (when-not (and (fs/exists? (str profile "/etc/profile"))
+                 (not (fs/modified-since (str profile "/etc/profile") (str root "/manifest.scm"))))
+    (p/shell {:dir root :out :string} "guix" "package" (str "--profile=" profile) (str "--manifest=" root "/manifest.scm")))
+  (apply p/exec {:dir root
+                 :extra-env {"OILFM_PROFILE" profile
+                             "RUSTFLAGS" (str "-C link-arg=-Wl,-rpath," profile "/lib")
+                             "SSL_CERT_DIR" (str profile "/etc/ssl/certs")
+                             "CARGO_NET_GIT_FETCH_WITH_CLI" "true"
+                             "CARGO_BUILD_JOBS" (or (System/getenv "CARGO_BUILD_JOBS") "4")}}
+         "guix" "shell" "-p" profile "--" "cargo" *command-line-args*))

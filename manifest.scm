@@ -1,5 +1,5 @@
-;; Development environment: guix shell -m manifest.scm
+;; Build and test environment, as dusk's: scripts/build makes .guix-profile from it.
 (specifications->manifest
- '("rust" "rust:cargo" "rust:tools" "gcc-toolchain" "pkg-config"
-   "wayland" "libxkbcommon" "vulkan-loader" "fontconfig" "freetype"
-   "grim" "nss-certs" "git"))
+ '("rust" "rust:cargo" "gcc-toolchain" "pkg-config" "cmake" "make"
+   "wayland" "libxkbcommon" "fontconfig" "freetype" "vulkan-loader"
+   "mesa" "openssl" "zlib" "dbus" "nss-certs" "git"))

@@ -5,6 +5,7 @@
 //! the user and run by [`exec::apply`].
 
 pub mod buffer;
+pub mod editor;
 pub mod exec;
 pub mod listing;
 pub mod plan;

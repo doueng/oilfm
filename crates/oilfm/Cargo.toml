@@ -5,13 +5,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish = false
+
+[features]
+# Headless GPUI tests; not part of the normal build.
+ui-tests = ["gpui/test-support"]
 
 [dependencies]
 oilfm-core = { path = "../oilfm-core" }
-zgui.workspace = true
-zgui-editor.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
 trash = "5"
 
 [dev-dependencies]
 tempfile = "3"
-zgui-testkit-view = { path = "../../vendor/zgui/crates/zgui-testkit-view" }
