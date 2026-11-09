@@ -1,0 +1,59 @@
+#!/usr/bin/env bb
+;; Checks that oilfm draws text with grayscale antialiasing on the real Hyprland output: opens a
+;; window on a few plain files, captures it with grim at the monitor's scale (native pixels) and
+;; counts colour-fringed pixels, the red/blue edges LCD subpixel AA leaves on stems. The theme has
+;; no reddish colour outside the cursor row, which the capture skips, so grayscale text gives 0.
+;; Exits 1 when fringes are found. Usage: scripts/text-fringe-check [target/release/oilfm]
+(require '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str] '[babashka.fs :as fs])
+(def bin (str (fs/absolutize (or (first *command-line-args*) "target/release/oilfm"))))
+(def root "/tmp/oilfm-fringe")
+(defn sh [& args] (str/trim (:out (apply p/sh args))))
+(defn hl [lua] (sh "hyprctl" "dispatch" lua))
+
+(defn ppm-pixels
+  "Decodes a binary PPM (P6, maxval 255) into {:w :h :rgb byte-array}."
+  [^bytes data]
+  (let [header (loop [i 0 fields [] tok nil]
+                 (if (= 4 (count fields))
+                   {:fields fields :start i}
+                   (let [c (char (aget data i))]
+                     (cond
+                       (Character/isWhitespace c) (recur (inc i) (if tok (conj fields tok) fields) nil)
+                       :else (recur (inc i) fields (str tok c))))))
+        [magic w h _] (:fields header)]
+    (assert (= "P6" magic) "grim did not write a binary PPM")
+    {:w (parse-long w) :h (parse-long h) :rgb data :start (:start header)}))
+
+(defn fringed
+  "Pixels whose red exceeds blue by more than 8: subpixel AA fringes on this bluish theme."
+  [{:keys [w h ^bytes rgb start]}]
+  (count (for [y (range h) x (range w)
+               :let [i (+ start (* 3 (+ x (* y w))))
+                     r (bit-and 0xff (aget rgb i)) b (bit-and 0xff (aget rgb (+ i 2)))]
+               :when (> (- r b) 8)]
+           1)))
+
+(fs/delete-tree root)
+(fs/create-dirs root)
+(doseq [f ["aaa-first.txt" "kilowatt-hour.md" "lighthouse-log.txt" "Makefile" "wavelength.rs" "zebra-crossing.org"]]
+  (spit (str root "/" f) f))
+(def proc (p/process [bin root]))
+(Thread/sleep 3000)
+(def win (first (filter #(= (.pid (:proc proc)) (:pid %)) (json/parse-string (sh "hyprctl" "clients" "-j") true))))
+(when-not win
+  (p/destroy proc)
+  (println "no oilfm window appeared")
+  (System/exit 2))
+(hl (str "hl.dsp.window.float({ action = \"enable\", window = \"pid:" (:pid win) "\" })"))
+(hl (str "hl.dsp.window.resize({ x = 600, y = 400, window = \"pid:" (:pid win) "\" })"))
+(hl (str "hl.dsp.window.move({ x = 100, y = 100, window = \"pid:" (:pid win) "\" })"))
+(Thread/sleep 700)
+(def scale (:scale (first (filter :focused (json/parse-string (sh "hyprctl" "monitors" "-j") true)))))
+;; Skip the border, the header and the first row (the cursor's peach block): about 34 + 22
+;; logical pixels under the window's top edge.
+(def ppm (:out (p/sh {:out :bytes} "grim" "-t" "ppm" "-s" (str scale) "-g" "110,170 560x300" "-")))
+(p/sh "grim" "-s" (str scale) "-g" "110,170 560x300" (str root "/capture.png"))
+(p/destroy proc)
+(def n (fringed (ppm-pixels ppm)))
+(println (str "scale " scale ", colour-fringed pixels in the listing: " n " (capture: " root "/capture.png)"))
+(System/exit (if (zero? n) 0 1))

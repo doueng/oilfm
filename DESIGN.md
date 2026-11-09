@@ -20,6 +20,10 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
   Cargo.toml points the Zed git source there.
 - Fonts and Vulkan are set up before gpui starts, as dusk does (`env.rs`); those variables are
   removed again for programs oilfm opens.
+- Text uses grayscale antialiasing (`cx.set_text_rendering_mode` in `main.rs`). gpui's Linux
+  default is LCD subpixel AA whenever the GPU can blend it, which fringes every stem red and blue
+  and looks fuzzy on the Retina panel. Rendering itself is already native: gpui uses
+  wp_fractional_scale_v1 and wp_viewporter and rasterizes at size x scale.
 
 ## Build and check
 
@@ -30,6 +34,8 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
   vim editor, and headless gpui window tests that type keys and check the files on disk).
 - Live drag check on Hyprland: `scripts/drag-check` drags between two oilfm windows with
   ydotool and saves a screenshot.
+- Live text check on Hyprland: `scripts/text-fringe-check [binary]` captures a window at native
+  pixels and fails on colour-fringed (subpixel AA) text.
 
 ## Architecture (one Cargo workspace)
 

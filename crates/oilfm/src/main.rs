@@ -6,7 +6,7 @@ mod view;
 
 use std::path::PathBuf;
 
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, TextRenderingMode, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 /// Reads the one optional argument: a directory, a file (opened in its directory with the cursor
 /// on it), or a `file://` URI as `xdg-open` and portals pass them.
@@ -43,6 +43,10 @@ fn main() {
     env::configure_fontconfig();
     env::configure_vulkan();
     gpui_platform::application().run(move |cx: &mut App| {
+        // GPUI's Linux text system defaults to LCD subpixel AA whenever the GPU can blend it. On
+        // the HiDPI panel (Hyprland scale 1.6) that leaves red and blue fringes on every stem and
+        // reads as fuzzy text; grayscale AA is what Apple panels want.
+        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
         let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some("oilfm".into()), ..Default::default() }),
