@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=oilfm
+GenericName=File Manager
+Comment=Edit a directory as text, then apply the changes
+Exec=oilfm %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=oilfm

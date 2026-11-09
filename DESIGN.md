@@ -1,37 +1,43 @@
-# oilfm design (draft for review)
+# oilfm design
 
 A GUI file manager that replaces Thunar and works like oil.nvim: a directory is a text
 buffer you edit, and saving applies the diff after you confirm it.
 
-## zgui: what it is and how it fits
+## GUI framework: gpui
 
-- Language: **Rust**, not Zig (https://github.com/zortax/zgui, 0.1.0, last commit 2026-11-08).
-  The tree is developed on nightly, but published crates target stable Rust >= 1.90. Guix
-  ships rust 1.93.
-- Model: Leptos-style signals and components, real CSS through Stylo, wgpu and Vello
-  rendering. It warns that it is experimental and changes often between 0.x releases.
-- Backends: a native Wayland backend (smithay-client-toolkit) plus winit, DRM and headless.
-  On this machine wgpu needs Vulkan from the Asahi ICD at /run/opengl-driver, set with
-  VK_DRIVER_FILES the same way the hex package does it.
-- Widgets: zgui-ui (shadcn port: dialogs, lists, toasts, popovers) and zgui-editor (a
-  separate repo, Apache-2.0). zgui-editor provides an editable buffer with a key filter and
-  ships a vim example: counts, operators, registers, visual mode and `/` search. That
-  example is the base for the buffer.
-- **DnD gap**: the Wayland backend *receives* drops (text/uri-list becomes paths, with
-  enter, move and drop events). It cannot *start* a drag: `drag_source = false` in
-  crates/zgui-platform-wayland/src/capabilities.rs. Dragging a file *out* to Chrome needs
-  a patch.
-- Cost: Stylo, wgpu and Vello make for a heavy first build (RAM and minutes). Build one
-  thing at a time with a limited -j, and use the guix builder (T118) once it's ready. As
-  of now I can't see it configured.
+v1 was first built on zgui (https://github.com/zortax/zgui), then rewritten on **gpui** at the
+Zed revision dusk uses (Cargo.toml has the pin), at the user's request. Both lack a drag source on
+Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line editor
+(`editor.rs`), testable without a window.
+
+- gpui receives file drops (text/uri-list) out of the box.
+- **Drag out** is a patch to gpui_linux's Wayland client: `gpui_linux::start_file_drag(uris)`
+  creates a `wl_data_source` offering `text/uri-list`, sets the Copy action and calls
+  `wl_data_device.start_drag` with the latest pointer-press serial; `send` is written from a
+  thread; `dnd_finished`/`cancelled` destroy the source. It lives in
+  `patches/gpui-wayland-drag-source.patch`; `scripts/vendor-gpui` puts the pinned Zed crates oilfm
+  builds (a sparse 12 MB copy) at `vendor/zed` with the patch applied, and `[patch]` in
+  Cargo.toml points the Zed git source there.
+- Fonts and Vulkan are set up before gpui starts, as dusk does (`env.rs`); those variables are
+  removed again for programs oilfm opens.
+
+## Build and check
+
+- `scripts/vendor-gpui` once (and after changing a patch), then `scripts/cargo build --release`.
+  `scripts/cargo` runs cargo inside the dev profile from `manifest.scm`, with the binary's
+  RUNPATH on that profile.
+- Check: `scripts/cargo test --workspace --features oilfm/ui-tests` (core property tests, the
+  vim editor, and headless gpui window tests that type keys and check the files on disk).
+- Live drag check on Hyprland: `scripts/drag-check` drags between two oilfm windows with
+  ydotool and saves a screenshot.
 
 ## Architecture (one Cargo workspace)
 
 - `oilfm-core` (pure library, no GUI): parses a listing, the planner and the executor.
   This is where the property tests run (`cargo test -p oilfm-core`).
-- `oilfm` (binary): zgui window with a header for the path, the buffer
-  (zgui-editor plus a vim layer), a preview pane, a confirm dialog and DnD wiring.
-- Patched zgui: a pinned git fork that adds a Wayland drag source. I'll send it upstream.
+- `oilfm` (binary): gpui window with a header for the path, the buffer drawn from the
+  core editor, a preview pane, a confirm panel and DnD wiring.
+- Patched gpui_linux (vendored, see above).
 
 ## Edit-and-apply model (as in oil.nvim)
 
@@ -66,7 +72,7 @@ buffer you edit, and saving applies the diff after you confirm it.
 
 ## Keybindings (normal mode, matching evil and the nvim habits)
 
-- Plain vim editing comes from zgui-editor's vim layer: i/a/o, dd, yy, p, cw, visual,
+- Plain vim editing from oilfm-core's editor: i/a/o, dd, yy, p, cw, ciw, visual,
   u, Ctrl+r, `/`.
 - Enter or `l`: open the entry. A dir opens in place, a file goes to xdg-open.
 - `-` or `h`: parent dir, as in oil and evil dired-jump.
@@ -77,8 +83,8 @@ buffer you edit, and saving applies the diff after you confirm it.
   `:q` or `q`: quit.
 - SPC SPC: command palette. This follows the leader rule. The app never binds
   Ctrl+h/j/k/l, which keyleader nav owns for window focus.
-- Drag: pressing on an entry's icon gutter starts a drag. Visual-mode `gd` drags the
-  selected entries.
+- Mouse: click moves the cursor, double click opens, press and drag carries the row (or
+  the visual selection holding it) out as files.
 
 ## Drag and drop with Chrome (Wayland)
 
@@ -86,14 +92,9 @@ buffer you edit, and saving applies the diff after you confirm it.
   move them with Shift) into the current dir. This becomes a normal plan with its own
   confirmation. Chrome drags files out as text/uri-list, and images dragged off web pages
   as image/png plus a URL. v1 handles uri-list file:// only.
-- **Out of oilfm** (oilfm to Chrome upload fields and Gmail): patch zgui-platform-wayland
-  to support drag sources. That means `wl_data_device_manager.create_data_source`, offering
-  `text/uri-list` (plus `text/plain`), `start_drag` with the pointer's button serial,
-  writing `file:///…` with `\r\n` endings on `send`, a drag icon surface, and
-  `dnd_finished`/`cancelled`. SCTK already wraps all of this
-  (DataDeviceManagerState::create_drag_and_drop_source). This is about 300 to 500 lines
-  plus tests in their style. Fallback if upstream drifts: exec `ripdrag`/`dragon` for
-  dragging out.
+- **Out of oilfm** (oilfm to Chrome upload fields and Gmail): the gpui_linux patch above,
+  `text/uri-list` with `file://` URIs and `\r\n` endings, no drag icon yet. Verified between
+  two oilfm windows on Hyprland; Chrome is to be confirmed by hand.
 
 ## Desktop integration
 
@@ -106,23 +107,24 @@ buffer you edit, and saving applies the diff after you confirm it.
   `org.freedesktop.impl.portal.FileChooser` (OpenFile/SaveFile), a
   `share/xdg-desktop-portal/portals/oilfm.portal`, and `hyprland-portals.conf` with
   `org.freedesktop.impl.portal.FileChooser=oilfm`. It's feasible with zbus (zgui already
-  depends on it), but it's a second mode of the app (pick, then return a uri). Chrome only
+  is in the lockfile already), but it's a second mode of the app (pick, then return a uri). Chrome only
   uses the portal when started with portal support (GTK_USE_PORTAL=1 or
   --xdg-portal-required-version), so it needs testing.
 
 ## Guix
 
-- Package `oilfm` in `modules/engstrand/packages/oilfm.scm`. It's built from source with
-  cargo-build-system, with crate inputs imported from Cargo.lock (`guix import crate
-  --lockfile`). That's several hundred crate origins in a generated module, and the git
-  deps (zgui fork, zgui-editor) are pinned origins. It's wrapped with VK_DRIVER_FILES and
-  LD_LIBRARY_PATH for vulkan-loader, wayland and libxkbcommon, as hex is.
+- Built like dusk (the user's choice over a cargo-build-system package with ~600 crate
+  inputs): `make oilfm` in the guix repo runs `scripts/vendor-gpui` and a release
+  `scripts/cargo build` here; `desktop/bin/oilfm` (stowed to ~/.local/bin) runs
+  `target/release/oilfm`. Guix Home installs `applications/oilfm.desktop` (Exec by full path,
+  since Hyprland's PATH lacks ~/.local/bin) and sets mimeapps `inode/directory=oilfm.desktop`.
+  `data/oilfm.desktop` here is the same entry for other setups.
 - Add it to the home packages, set mimeapps inode/directory, and leave Thunar in place
   until you approve removing it.
 
 ## Risks
 
-- zgui churn: pin the commits and update on purpose.
+- gpui churn: Zed is pinned to dusk's revision; move both pins together.
 - Build weight and memory on 16 GB, with roughly 4 GB free now.
 - Vulkan on Asahi through nixpkgs mesa, the same path hex already uses.
 - The drag-source patch, and its upstream acceptance.
