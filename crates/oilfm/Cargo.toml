@@ -1,0 +1,11 @@
+[package]
+name = "oilfm"
+description = "An oil.nvim-style file manager: edit a directory as text, then apply"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+oilfm-core = { path = "../oilfm-core" }
+zgui.workspace = true
