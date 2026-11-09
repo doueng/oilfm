@@ -149,6 +149,45 @@ impl Session {
         plan::plan(&self.snapshot, &self.parsed())
     }
 
+    /// Plans copying files dropped from another application into the current directory.
+    ///
+    /// Refused while edits are pending, since applying reads the listing again. A name that is
+    /// already taken is refused rather than overwritten or renamed.
+    pub fn plan_drop(&self, paths: &[PathBuf]) -> Result<Plan, Vec<String>> {
+        if self.is_modified() {
+            return Err(vec!["save or discard edits before dropping files in".into()]);
+        }
+        let mut problems = Vec::new();
+        let mut ops = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        for from in paths {
+            let Some(name) = from.file_name() else {
+                problems.push(format!("{}: no file name", from.display()));
+                continue;
+            };
+            let to = self.current.join(name);
+            let Ok(meta) = std::fs::symlink_metadata(from) else {
+                problems.push(format!("{}: not found", from.display()));
+                continue;
+            };
+            if from.parent() == Some(self.current.as_path()) {
+                continue; // dropped onto its own directory
+            }
+            if std::fs::symlink_metadata(&to).is_ok() || !names.insert(name.to_owned()) {
+                problems.push(format!("{} already exists", to.display()));
+                continue;
+            }
+            let kind = Kind::of(&meta);
+            if kind == Kind::Dir && self.current.starts_with(from) {
+                problems.push(format!("cannot copy {} into itself", from.display()));
+                continue;
+            }
+            // Id 0 names no snapshot entry: a dropped file was never listed here.
+            ops.push(plan::Op::Copy { id: 0, from: from.clone(), to, kind });
+        }
+        if problems.is_empty() { Ok(Plan { ops }) } else { Err(problems) }
+    }
+
     /// Runs a confirmed plan, then reads the current directory fresh.
     pub fn apply(&mut self, plan: &Plan, trash: &mut dyn Trash) -> Result<usize, ApplyError> {
         let result = exec::apply(plan, &self.snapshot, trash);
@@ -223,6 +262,26 @@ mod tests {
         let line = s.text().lines().find(|l| l.ends_with(" sub/")).unwrap().to_owned();
         assert_eq!(s.target(&line).unwrap().path, root.canonicalize().unwrap().join("sub"));
         assert!(!s.target("new").unwrap().exists);
+    }
+
+    #[test]
+    fn dropped_files_are_copied_in_and_never_overwrite() {
+        let (tmp, root) = tree();
+        let outside = tmp.path().join("download.pdf");
+        fs::write(&outside, "pdf").unwrap();
+        fs::write(tmp.path().join("f"), "other f").unwrap();
+        let mut s = Session::new(&root, false).unwrap();
+        let plan = s.plan_drop(&[outside.clone()]).unwrap();
+        assert_eq!(plan::summary(&plan), "1 copy");
+        s.apply(&plan, &mut DirTrash::new(tmp.path().join("t"))).unwrap();
+        assert_eq!(fs::read_to_string(root.join("download.pdf")).unwrap(), "pdf");
+        assert!(outside.exists(), "a drop copies");
+        let clash = s.plan_drop(&[tmp.path().join("f")]).unwrap_err();
+        assert!(clash[0].contains("already exists"));
+        assert_eq!(fs::read_to_string(root.join("f")).unwrap(), "f");
+        let edited = format!("{}new\n", s.text());
+        s.stash(edited, 0);
+        assert!(s.plan_drop(&[outside]).is_err());
     }
 
     #[test]

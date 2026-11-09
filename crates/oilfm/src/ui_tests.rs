@@ -227,6 +227,21 @@ fn preview_follows_the_caret_and_hidden_toggle_waits_for_a_save() {
 }
 
 #[test]
+fn a_drop_is_confirmed_then_copied_in() {
+    let fm = mount(&["here"], &[]);
+    let outside = fm.root.parent().unwrap().join("from-chrome.png");
+    fs::write(&outside, "png").unwrap();
+    fm.ctx.drop_paths(&[outside.clone()]);
+    let panel = fm.ctx.panel().unwrap();
+    assert_eq!(panel.title, "Apply 1 copy?");
+    assert!(!fm.exists("from-chrome.png"));
+    fm.keys("y");
+    assert!(fm.exists("from-chrome.png"));
+    assert!(outside.exists());
+    assert_eq!(fm.names(), ["from-chrome.png", "here"]);
+}
+
+#[test]
 fn the_caret_never_enters_the_id() {
     let fm = mount(&["file"], &[]);
     fm.keys("0");

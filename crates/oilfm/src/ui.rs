@@ -120,6 +120,7 @@ pub struct Ctx {
     preview_lines: RwSignal<Vec<String>, LocalStorage>,
     preview_image: RwSignal<Option<String>, LocalStorage>,
     previewed: Rc<RefCell<Option<PathBuf>>>,
+    handle: Rc<RefCell<Option<EditorHandle>>>,
     windows: Option<Windows>,
     clipboard: Option<Clipboards>,
 }
@@ -143,6 +144,7 @@ pub fn run(dir: PathBuf, focus: Option<String>) -> Result<(), zgui::Error> {
             let text = session.borrow().text().to_owned();
             let filter = ctx.filter();
             let on_ready = ctx.on_ready(focus.clone(), |_| {});
+            let drop_ctx = ctx.clone();
             let config = EditorConfig {
                 gutter: GutterMode::None,
                 cursor_style: CursorStyle::Block,
@@ -154,7 +156,7 @@ pub fn run(dir: PathBuf, focus: Option<String>) -> Result<(), zgui::Error> {
             let (preview_on, preview_title, preview_lines, preview_image) =
                 (ctx.preview_on, ctx.preview_title, ctx.preview_lines, ctx.preview_image);
             view! {
-                column(class = "app") {
+                column(class = "app", on:drop = move |ev| drop_ctx.drop_paths(&ev.paths)) {
                     row(class = "header") {
                         text {{move || path.get()}}
                         text(class = "header__dirty") {{move || if dirty.get() { " [+]" } else { "" }}}
@@ -236,6 +238,7 @@ impl Ctx {
             preview_lines: RwSignal::new_local(Vec::new()),
             preview_image: RwSignal::new_local(None),
             previewed: Rc::new(RefCell::new(None)),
+            handle: Rc::new(RefCell::new(None)),
             windows: try_use_windows(),
             clipboard: try_use_clipboard(),
         }
@@ -251,6 +254,7 @@ impl Ctx {
     pub fn on_ready(&self, focus: Option<String>, then: impl Fn(EditorHandle) + 'static) -> Box<dyn Fn(EditorHandle)> {
         let ctx = self.clone();
         Box::new(move |handle: EditorHandle| {
+            *ctx.handle.borrow_mut() = Some(handle.clone());
             ctx.init_styles(&handle);
             ctx.after_load(&handle, focus.as_deref());
             then(handle);
@@ -506,6 +510,42 @@ impl Ctx {
         }
     }
 
+    /// Files dropped from another application: a copy into the current directory, confirmed
+    /// like any other save.
+    pub fn drop_paths(&self, paths: &[PathBuf]) {
+        let Some(handle) = self.handle.borrow().clone() else { return };
+        self.stash(&handle);
+        let planned = self.session.borrow().plan_drop(paths);
+        match planned {
+            Ok(plan) if plan.is_empty() => self.echo.set("already here".into()),
+            Ok(plan) => self.confirm(plan),
+            Err(problems) => self.panel.set(Some(Panel {
+                title: "Cannot drop here".into(),
+                lines: problems.into_iter().map(|p| (p, "error")).collect(),
+                hint: "any key".into(),
+                confirms: false,
+            })),
+        }
+    }
+
+    fn confirm(&self, plan: Plan) {
+        let lines = plan
+            .ops
+            .iter()
+            .map(|op| {
+                let kind = if matches!(op, plan::Op::Delete { .. }) { "delete" } else { "op" };
+                (op.to_string(), kind)
+            })
+            .collect();
+        self.panel.set(Some(Panel {
+            title: format!("Apply {}?", plan::summary(&plan)),
+            lines,
+            hint: "y / Enter to apply, n / Esc to cancel (deletes go to the trash)".into(),
+            confirms: true,
+        }));
+        *self.plan.borrow_mut() = Some(plan);
+    }
+
     fn save(&self, handle: &EditorHandle) {
         self.stash(handle);
         let planned = self.session.borrow().plan();
@@ -525,23 +565,7 @@ impl Ctx {
                     self.quit();
                 }
             }
-            Ok(plan) => {
-                let lines = plan
-                    .ops
-                    .iter()
-                    .map(|op| {
-                        let kind = if matches!(op, plan::Op::Delete { .. }) { "delete" } else { "op" };
-                        (op.to_string(), kind)
-                    })
-                    .collect();
-                self.panel.set(Some(Panel {
-                    title: format!("Apply {}?", plan::summary(&plan)),
-                    lines,
-                    hint: "y / Enter to apply, n / Esc to cancel (deletes go to the trash)".into(),
-                    confirms: true,
-                }));
-                *self.plan.borrow_mut() = Some(plan);
-            }
+            Ok(plan) => self.confirm(plan),
         }
     }
 
