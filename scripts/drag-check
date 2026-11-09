@@ -1,0 +1,39 @@
+#!/usr/bin/env bb
+;; A real drag between two oilfm windows on Hyprland: drags a.txt from one to the other with
+;; ydotool (needs ydotoold on /run/ydotoold.socket) and screenshots the result, which should show
+;; "Apply 1 copy?" in the right window. It moves your pointer for a few seconds.
+;; Usage: scripts/drag-check [target/debug/oilfm]
+(require '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str] '[babashka.fs :as fs])
+(def bin (str (fs/absolutize (or (first *command-line-args*) "target/debug/oilfm"))))
+(defn sh [& args] (str/trim (:out (apply p/sh args))))
+(defn hl [lua] (sh "hyprctl" "dispatch" lua))
+(defn yd [& args] (apply p/sh {:extra-env {"YDOTOOL_SOCKET" "/run/ydotoold.socket"}} "ydotool" args) (Thread/sleep 60))
+(defn cursor [] (mapv parse-long (str/split (sh "hyprctl" "cursorpos") #", ")))
+(fs/delete-tree "/tmp/oilfm-drag")
+(fs/create-dirs "/tmp/oilfm-drag/src")
+(fs/create-dirs "/tmp/oilfm-drag/dst")
+(spit "/tmp/oilfm-drag/src/a.txt" "hello")
+(def procs [(p/process [bin "/tmp/oilfm-drag/src/a.txt"]) (do (Thread/sleep 2500) (p/process [bin "/tmp/oilfm-drag/dst"]))])
+(Thread/sleep 3500)
+(def wins (filter #(= "oilfm" (:class %)) (json/parse-string (sh "hyprctl" "clients" "-j") true)))
+(defn pid-of [s] (:pid (first (filter #(str/includes? (:title %) s) wins))))
+(doseq [[pid x] [[(pid-of "src") 100] [(pid-of "dst") 850]]]
+  (hl (str "hl.dsp.window.float({ action = \"enable\", window = \"pid:" pid "\" })"))
+  (hl (str "hl.dsp.window.resize({ x = 650, y = 450, window = \"pid:" pid "\" })"))
+  (hl (str "hl.dsp.window.move({ x = " x ", y = 100, window = \"pid:" pid "\" })")))
+(Thread/sleep 400)
+(def home (cursor))
+;; The first row (a.txt) sits under a header of about 34 logical pixels.
+(hl "hl.dsp.cursor.move({ x = 160, y = 145 })")
+(yd "mousemove" "-x" "1" "-y" "0")
+(yd "mousemove" "-x" "-1" "-y" "0")
+(yd "click" "0x40")
+(dotimes [_ 3] (yd "mousemove" "-x" "6" "-y" "0"))
+(loop [i 0] (when (and (< i 80) (< (first (cursor)) 1150)) (yd "mousemove" "-x" "20" "-y" "0") (recur (inc i))))
+(Thread/sleep 300)
+(yd "click" "0x80")
+(Thread/sleep 1000)
+(p/sh "grim" "-g" "100,100 1400x450" "/tmp/oilfm-drag/result.png")
+(hl (str "hl.dsp.cursor.move({ x = " (first home) ", y = " (second home) " })"))
+(doseq [pr procs] (p/destroy pr))
+(println "screenshot: /tmp/oilfm-drag/result.png")

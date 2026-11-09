@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    ClipboardItem, Context, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, FocusHandle, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    ClipboardItem, Context, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
     ObjectFit, ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle,
     Window, div, img, prelude::*, px, rgb, uniform_list,
 };
@@ -347,7 +347,11 @@ impl FileManager {
         self.panel = Some(Panel {
             title: format!("Apply {}?", plan::summary(&plan)),
             lines,
-            hint: "y / Enter to apply, n / Esc to cancel (deletes go to the trash)".into(),
+            hint: if plan.ops.iter().any(|op| matches!(op, plan::Op::Delete { .. })) {
+                "y/Enter apply · n/Esc cancel · deletes go to the trash".into()
+            } else {
+                "y/Enter apply · n/Esc cancel".into()
+            },
             confirms: true,
         });
         self.plan = Some(plan);
@@ -680,7 +684,7 @@ impl Render for FileManager {
                 .rounded_md()
                 .child(div().text_color(rgb(YELLOW)).font_weight(FontWeight::BOLD).pb_2().child(panel.title.clone()));
             for (line, color) in &panel.lines {
-                let mut l = div().text_color(rgb(*color)).whitespace_nowrap().child(line.clone());
+                let mut l = div().text_color(rgb(*color)).child(line.clone());
                 if *color == RED {
                     l = l.font_weight(FontWeight::BOLD);
                 }
@@ -689,7 +693,6 @@ impl Render for FileManager {
             card = card.child(div().text_color(rgb(0x6c7086)).pt_2().child(panel.hint.clone()));
             root = root.child(card);
         }
-        let _ = Hsla::default();
         window.set_window_title(&format!("oilfm {}", tilde(&self.session.current)));
         root
     }
