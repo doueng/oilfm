@@ -93,13 +93,6 @@ fn edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
-fn line_text(line: &Line) -> String {
-    let name = if line.dir { format!("{}/", line.name) } else { line.name.clone() };
-    match line.id {
-        Some(id) => format!("/{id:03} {name}"),
-        None => name,
-    }
-}
 
 /// Applies edits to text buffers the way a user would: by changing lines.
 fn edit_buffers(buffers: &mut [(PathBuf, Vec<String>)], edits: &[Edit]) {

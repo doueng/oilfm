@@ -86,6 +86,12 @@ impl Snapshot {
         Snapshot { next_id: 1, ..Snapshot::default() }
     }
 
+    /// An empty snapshot whose ids continue after this one's, so a line yanked from an older
+    /// listing can never name a different entry of a newer one.
+    pub fn fresh(&self) -> Snapshot {
+        Snapshot { next_id: self.next_id, ..Snapshot::default() }
+    }
+
     /// Reads `dir` (canonicalized), replacing any earlier read of it. Returns the canonical path.
     pub fn read_dir(&mut self, dir: &Path, show_hidden: bool) -> io::Result<PathBuf> {
         let dir = fs::canonicalize(dir)?;
