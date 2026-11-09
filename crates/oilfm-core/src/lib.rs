@@ -8,4 +8,5 @@ pub mod buffer;
 pub mod exec;
 pub mod listing;
 pub mod plan;
+pub mod preview;
 pub mod session;

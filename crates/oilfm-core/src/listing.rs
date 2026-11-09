@@ -105,7 +105,10 @@ impl Snapshot {
             let meta = fs::symlink_metadata(item.path())?;
             found.push((name, Kind::of(&meta), Stamp { dev: meta.dev(), ino: meta.ino(), kind: Kind::of(&meta) }));
         }
-        found.sort_by(|a, b| (a.1 != Kind::Dir, &a.0).cmp(&(b.1 != Kind::Dir, &b.0)));
+        // Directories first, then names without regard to case, as file managers sort.
+        found.sort_by(|a, b| {
+            (a.1 != Kind::Dir, a.0.to_lowercase(), &a.0).cmp(&(b.1 != Kind::Dir, b.0.to_lowercase(), &b.0))
+        });
         self.forget_dir(&dir);
         let mut snap = DirSnap::default();
         for (name, kind, stamp) in found {

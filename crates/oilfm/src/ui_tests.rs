@@ -211,6 +211,22 @@ fn an_invalid_edit_is_refused_with_the_reason() {
 }
 
 #[test]
+fn preview_follows_the_caret_and_hidden_toggle_waits_for_a_save() {
+    let fm = mount(&["one", "two", ".dot"], &["sub"]);
+    fs::write(fm.root.join("sub/inner"), "").unwrap();
+    // Re-read so sub's preview sees the new file.
+    fm.keys("gR");
+    assert_eq!(fm.ctx.preview_lines(), ["inner"]);
+    fm.keys("j");
+    assert_eq!(fm.ctx.preview_lines(), ["one"]);
+    fm.keys("g.");
+    assert!(fm.names().contains(&".dot".to_owned()));
+    fm.keys("dd");
+    fm.keys("g.");
+    assert!(fm.ctx.echo().contains("save or discard"), "{}", fm.ctx.echo());
+}
+
+#[test]
 fn the_caret_never_enters_the_id() {
     let fm = mount(&["file"], &[]);
     fm.keys("0");

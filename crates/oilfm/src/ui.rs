@@ -7,13 +7,14 @@ use std::rc::Rc;
 use oilfm_core::buffer::split_id;
 use oilfm_core::listing::Kind;
 use oilfm_core::plan::{self, Plan};
+use oilfm_core::preview::{self, Preview};
 use oilfm_core::exec::Trash;
 use oilfm_core::session::Session;
 use zgui::prelude::*;
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 #[allow(unused_imports, reason = "the tag names the component and the macro names its props type")]
 use zgui_editor::{
-    Command, CursorStyle, Editor, EditorConfig, EditorHandle, EditorProps, GutterMode, KeyFilter, Motion,
+    Command, CursorStyle, ScrollCmd, Editor, EditorConfig, EditorHandle, EditorProps, GutterMode, KeyFilter, Motion,
     Selection, StyleSpans, TextStyle,
 };
 
@@ -30,11 +31,12 @@ const SHEET: &str = zgui::css!(
         font-size: 15px;
     }
     .app { flex: 1; min-width: 0; min-height: 0; }
-    .header { padding: 6px 12px; background: #181825; color: #89b4fa; font-weight: 700; }
+    .header { white-space: nowrap; overflow: hidden; padding: 6px 12px; background: #181825; color: #89b4fa; font-weight: 700; }
     .header__dirty { color: #f9e2af; }
     .body { flex: 1; min-height: 0; }
     .buffer {
         flex: 1;
+        padding-left: 8px;
         min-width: 0;
         --editor-selection: rgba(137, 180, 250, 0.3);
         --editor-cursor: #f5e0dc;
@@ -47,6 +49,19 @@ const SHEET: &str = zgui::css!(
         --oil-link: #94e2d5;
         --oil-new: #a6e3a1;
     }
+    .preview {
+        width: 42%;
+        min-width: 0;
+        padding: 6px 12px;
+        gap: 2px;
+        border-left: 1px solid #313244;
+        background: #181825;
+        overflow: hidden;
+    }
+    .preview__title { color: #9399b2; padding-bottom: 6px; font-size: 13px; }
+    .preview__text { overflow: hidden; }
+    .preview__line { color: #a6adc8; font-size: 13px; white-space: pre; }
+    .preview__image { width: 100%; height: 70%; object-fit: contain; object-position: top; }
     .statusline { align-items: center; gap: 12px; padding: 4px 10px; background: #181825; font-size: 13px; }
     .statusline__mode { padding: 2px 10px; border-radius: 4px; background: #89b4fa; color: #11111b; font-weight: 700; }
     .statusline__mode[data-mode='INSERT'] { background: #a6e3a1; }
@@ -100,6 +115,11 @@ pub struct Ctx {
     echo: RwSignal<String, LocalStorage>,
     cmdline: RwSignal<Option<String>, LocalStorage>,
     panel: RwSignal<Option<Panel>, LocalStorage>,
+    preview_on: RwSignal<bool, LocalStorage>,
+    preview_title: RwSignal<String, LocalStorage>,
+    preview_lines: RwSignal<Vec<String>, LocalStorage>,
+    preview_image: RwSignal<Option<String>, LocalStorage>,
+    previewed: Rc<RefCell<Option<PathBuf>>>,
     windows: Option<Windows>,
     clipboard: Option<Clipboards>,
 }
@@ -131,6 +151,8 @@ pub fn run(dir: PathBuf, focus: Option<String>) -> Result<(), zgui::Error> {
             };
             let (path, dirty, mode, echo, cmdline, panel) =
                 (ctx.path, ctx.dirty, ctx.mode, ctx.echo, ctx.cmdline, ctx.panel);
+            let (preview_on, preview_title, preview_lines, preview_image) =
+                (ctx.preview_on, ctx.preview_title, ctx.preview_lines, ctx.preview_image);
             view! {
                 column(class = "app") {
                     row(class = "header") {
@@ -145,6 +167,21 @@ pub fn run(dir: PathBuf, focus: Option<String>) -> Result<(), zgui::Error> {
                             on_key = filter,
                             on_ready = on_ready,
                         )
+                        if move || preview_on.get() {
+                            column(class = "preview") {
+                                text(class = "preview__title") {{move || preview_title.get()}}
+                                if move || preview_image.get().is_some() {
+                                    image(class = "preview__image", src = move || preview_image.get())
+                                } else {
+                                    column(class = "preview__text") {
+                                        for line in move || preview_lines.get().into_iter().enumerate().collect::<Vec<_>>(),
+                                            key = |line: &(usize, String)| line.0 {
+                                            text(class = "preview__line") {{line.1.clone()}}
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     row(class = "statusline") {
                         box(class = "statusline__mode", attr:data-mode = move || Some(mode.get().to_string())) {
@@ -194,6 +231,11 @@ impl Ctx {
             echo: RwSignal::new_local(String::from("g? for keys")),
             cmdline: RwSignal::new_local(None),
             panel: RwSignal::new_local(None),
+            preview_on: RwSignal::new_local(true),
+            preview_title: RwSignal::new_local(String::new()),
+            preview_lines: RwSignal::new_local(Vec::new()),
+            preview_image: RwSignal::new_local(None),
+            previewed: Rc::new(RefCell::new(None)),
             windows: try_use_windows(),
             clipboard: try_use_clipboard(),
         }
@@ -221,6 +263,10 @@ impl Ctx {
 
     pub fn echo(&self) -> String {
         self.echo.get_untracked()
+    }
+
+    pub fn preview_lines(&self) -> Vec<String> {
+        self.preview_lines.get_untracked()
     }
 
     fn quit(&self) {
@@ -417,7 +463,10 @@ impl Ctx {
                     Err(e) => self.echo.set(e),
                 }
             }
-            AppAction::TogglePreview => self.echo.set("preview is not built yet".into()),
+            AppAction::TogglePreview => {
+                self.preview_on.update(|on| *on = !*on);
+                *self.previewed.borrow_mut() = None;
+            }
             AppAction::YankPath => {
                 let (_, line) = self.cursor_line(handle);
                 let path = self.session.borrow().target(&line).map(|t| t.path)
@@ -528,8 +577,10 @@ impl Ctx {
         };
         handle.set_text(&text);
         *self.last_styled.borrow_mut() = None;
+        *self.previewed.borrow_mut() = None;
         actions::enter_mode(&mut self.vim.borrow_mut(), Mode::Normal, handle);
         handle.command(Command::Move { motion: Motion::GotoLine(line), count: 1, extend: false });
+        handle.command(Command::Scroll(ScrollCmd::CursorCenter));
         self.clamp(handle);
         self.refresh(handle);
     }
@@ -550,6 +601,38 @@ impl Ctx {
         if let Some(at) = target {
             handle.command(Command::SetSelections { selections: vec![Selection::caret(at)], primary: 0 });
         }
+    }
+
+    /// Shows the entry under the caret in the preview pane, reading it only when it changed.
+    fn update_preview(&self, handle: &EditorHandle) {
+        let (_, line) = self.cursor_line(handle);
+        let (target, show_hidden) = {
+            let session = self.session.borrow();
+            (session.target(&line), session.show_hidden)
+        };
+        let path = target.filter(|t| t.exists).map(|t| t.path);
+        if *self.previewed.borrow() == path {
+            return;
+        }
+        *self.previewed.borrow_mut() = path.clone();
+        let Some(path) = path else {
+            self.preview_title.set(String::new());
+            self.preview_lines.set(Vec::new());
+            self.preview_image.set(None);
+            return;
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (title, lines, image) = match preview::preview(&path, 200, show_hidden) {
+            Preview::Dir { names, total } => (format!("{name}/  {total} entries"), names, None),
+            Preview::Text { lines, truncated } => {
+                (format!("{name}{}", if truncated { "  (first lines)" } else { "" }), lines, None)
+            }
+            Preview::Image(p) => (name, Vec::new(), Some(p.display().to_string())),
+            Preview::Info(info) => (name, vec![info], None),
+        };
+        self.preview_title.set(title);
+        self.preview_lines.set(lines);
+        self.preview_image.set(image);
     }
 
     fn init_styles(&self, handle: &EditorHandle) {
@@ -595,9 +678,12 @@ impl Ctx {
             self.stash(handle);
             self.dirty.set(self.session.borrow().is_modified());
         }
+        if self.preview_on.get_untracked() {
+            self.update_preview(handle);
+        }
         let session = self.session.borrow();
         let hidden = if session.show_hidden { "  (hidden shown)" } else { "" };
-        self.path.set(format!("{}/{hidden}", session.current.display()).replace("//", "/"));
+        self.path.set(format!("{}/{hidden}", tilde(&session.current)).replace("//", "/"));
         let vim = self.vim.borrow();
         self.mode.set(vim.mode.label());
         self.cmdline.set(
@@ -614,6 +700,16 @@ impl Ctx {
 #[cfg(test)]
 #[path = "ui_tests.rs"]
 mod tests;
+
+/// A path with the home directory written as `~`.
+fn tilde(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
 
 fn expand_home(path: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
