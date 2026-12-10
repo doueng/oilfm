@@ -1,0 +1,28 @@
+#!/usr/bin/env snabb
+;; Regression check for gy (T422): the path gy copies must still be on the clipboard after oilfm
+;; exits. GPUI's Wayland clipboard dies with the process; oilfm hands the text to wl-copy instead.
+;; Runs oilfm in a headless segel (nothing reaches your screen) with segel's virtual keyboard,
+;; types j g y on alpha.txt, quits oilfm and pastes with wl-paste. Exits 1 when the paste is wrong.
+;; Usage: scripts/clipboard-check [target/release/oilfm]
+;; SEGEL_BIN (default the system's segel) and VKBD (default ~/projects/segel/build/vkbd_hold).
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn])
+(def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
+(def bin (str (fs/absolutize (or (first *command-line-args*) (str root "/target/release/oilfm")))))
+(def segel (or (System/getenv "SEGEL_BIN") "/run/current-system/profile/bin/segel"))
+(def vkbd (or (System/getenv "VKBD") (str (fs/home) "/projects/segel/build/vkbd_hold")))
+(doseq [[what f] [["oilfm" bin] ["segel" segel] ["vkbd_hold (build segel's test clients)" vkbd]]]
+  (when-not (fs/executable? f)
+    (println "SKIPPED: no" what "at" f)
+    (System/exit 0)))
+(def out (str (fs/create-temp-dir {:prefix "oilfm-clipboard-"})))
+(fs/create-dirs (str out "/home"))
+(p/shell {:out (str out "/segel.log") :err :out :continue true
+          :extra-env {"HOME" (str out "/home") "WAYLAND_DISPLAY" "" "SEGEL_SOCKET" ""
+                      "RODER_SOCKET" (str out "/roder.sock") "GY_OUT" out "OILFM_BIN" bin "VKBD" vkbd}}
+         "timeout" "90" segel "--headless-eval" (str "(load-file " (pr-str (str root "/scripts/clipboard-check.clj")) ")"))
+(def facts (some-> (str out "/facts.edn") (#(when (fs/exists? %) (edn/read-string (slurp %))))))
+(println "oilfm:" bin)
+(println "pasted after oilfm quit:" (pr-str (get-in facts [:pasted :out])) (get-in facts [:pasted :err] ""))
+(if (and facts (= (:want facts) (get-in facts [:pasted :out])))
+  (do (println "clipboard check passed") (fs/delete-tree out))
+  (do (println "clipboard check FAILED: wanted" (pr-str (:want facts)) "; kept" out) (System/exit 1)))

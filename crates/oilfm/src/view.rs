@@ -263,8 +263,13 @@ impl FileManager {
                     .map(|t| t.path)
                     .unwrap_or_else(|| self.session.current.clone());
                 let text = path.display().to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                self.echo = format!("copied {text}");
+                self.echo = match crate::clip::copy(&text) {
+                    crate::clip::Copied::Kept => format!("copied {text}"),
+                    crate::clip::Copied::WhileOpen(why) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        format!("copied {text} (until oilfm closes: {why})")
+                    }
+                };
             }
             AppAction::Help => self.panel = Some(help()),
             AppAction::Reload => {

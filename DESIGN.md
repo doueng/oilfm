@@ -36,6 +36,8 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
   ydotool and saves a screenshot.
 - Live text check on Hyprland: `scripts/text-fringe-check [binary]` captures a window at native
   pixels and fails on colour-fringed (subpixel AA) text.
+- Clipboard check, headless segel: `scripts/clipboard-check [binary]` types `gy` on a file, quits
+  oilfm and fails unless wl-paste still returns the path.
 
 ## Architecture (one Cargo workspace)
 
@@ -86,7 +88,8 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
   still do, and visual mode, operators (`dl`, `ch`) and insert mode keep `h` and `l` as usual.
 - `_`: start dir. `~`: home.
 - `g.`: hidden files on or off. `gs`: change sort. `gp` or Ctrl+p: preview on or off.
-- `gx`: open externally. `gy`: copy the path. `g?`: help.
+- `gx`: open externally. `gy`: copy the path, through `wl-copy` on Wayland so it stays on
+  the clipboard after oilfm closes (GPUI's own clipboard dies with the process). `g?`: help.
 - `:w` or Ctrl+s: save (plan, confirm, apply). `:e!` or `gR`: discard changes and reload.
   `:q` or `q`: quit.
 - SPC SPC: command palette. This follows the leader rule. The app never binds

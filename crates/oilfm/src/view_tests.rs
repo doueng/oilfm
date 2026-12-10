@@ -260,3 +260,20 @@ fn a_drag_carries_the_selection_or_the_row_and_skips_unsaved_lines() {
     fm.escape();
     assert!(fm.read(|f| f.drag_paths(3)).is_empty());
 }
+
+#[test]
+fn gy_copies_the_full_path_under_the_cursor() {
+    let mut fm = mount(&["a", "b"], &["sub"]);
+    fm.keys("jj");
+    assert!(fm.line().ends_with(" b"));
+    fm.keys("gy");
+    let want = fm.root.join("b").display().to_string();
+    let got = fm._app.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(got.as_deref(), Some(want.as_str()));
+    assert!(fm.echo().starts_with(&format!("copied {want}")), "{}", fm.echo());
+    // A directory copies its own path, not the listing's.
+    fm.keys("gg");
+    fm.keys("gy");
+    let want = fm.root.join("sub").display().to_string();
+    assert_eq!(fm._app.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(want.as_str()));
+}

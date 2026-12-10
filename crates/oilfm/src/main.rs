@@ -1,5 +1,6 @@
 //! oilfm: a directory is a text buffer. Edit it, then save to apply the edits after confirming.
 
+mod clip;
 mod env;
 mod trash;
 mod view;
