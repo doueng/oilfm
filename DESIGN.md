@@ -38,6 +38,13 @@ Wayland; gpui also has no multi-line editor, so oilfm-core has its own vim line 
   pixels and fails on colour-fringed (subpixel AA) text.
 - Clipboard check, headless segel: `scripts/clipboard-check [binary]` types `gy` on a file, quits
   oilfm and fails unless wl-paste still returns the path.
+- Redraw check: `scripts/redraw-check [--segel PATH] [--rounds N] [--dir DIR] [binary]` runs
+  oilfm in a throwaway headless segel at the panel's 2560x1600 @ 1.6, holds j and k over
+  ~/Pictures, and fails on magenta (#FF00FF) in any frame. That was T420: pink blocks and
+  streaks while moving the cursor came from segel compositing oilfm's Vulkan frames before
+  their explicit-sync (linux-drm-syncobj-v1) acquire point signalled, so it showed half-drawn
+  AGX tiles. segel's fix and its own gate (check.sh 26, test/syncobj_e2e.clj) live in segel;
+  oilfm needed no change.
 
 ## Architecture (one Cargo workspace)
 

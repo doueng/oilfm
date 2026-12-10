@@ -1,0 +1,139 @@
+#!/usr/bin/env snabb
+;; Checks that oilfm redraws cleanly while the cursor moves fast over pictures (T420).
+;; Starts a throwaway headless segel at the M1 panel's 2560x1600 @ 1.6, opens oilfm on a
+;; folder of pictures, presses j every 25 ms (as a held key does) and k back, screenshots
+;; after every key, and counts pure magenta (#FF00FF) pixels: what the AGX shows when a
+;; compositor samples a client buffer whose GPU work has not finished. segel used to
+;; composite oilfm's frames without waiting for their explicit-sync acquire point.
+;; Each round is a fresh oilfm, so every image decodes and uploads again. Never touches
+;; your screen. Exits 1 when any frame has magenta.
+;;
+;; Usage: scripts/redraw-check [--segel PATH] [--rounds N] [--dir DIR] [oilfm-binary]
+;;   defaults: segel on PATH, 5 rounds, ~/Pictures (else generated PNGs), target/release/oilfm
+;; Real photos show the race far more often than the generated PNGs, which decode at once:
+;; with segel before T420, ~/Pictures gave magenta in 3 runs of 3.
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+
+(def opts (loop [[a b & more :as args] *command-line-args* o {}]
+            (case a
+              nil o
+              "--segel" (recur more (assoc o :segel b))
+              "--rounds" (recur more (assoc o :rounds (parse-long b)))
+              "--dir" (recur more (assoc o :dir b))
+              (recur (rest args) (assoc o :bin a)))))
+(def bin (str (fs/absolutize (or (:bin opts) "target/release/oilfm"))))
+(def segel (or (:segel opts) (some-> (fs/which "segel") str)
+               (do (println "no segel on PATH; pass --segel PATH") (System/exit 2))))
+(def rounds (or (:rounds opts) 5))
+(def root "/tmp/oilfm-redraw-check")
+(def pictures (str (fs/home) "/Pictures"))
+(def fixture (or (:dir opts) (when (fs/directory? pictures) pictures) (str root "/pictures")))
+(def vkbd (or (System/getenv "VKBD") (str (fs/home) "/projects/segel/build/vkbd_hold")))
+(when-not (fs/exists? vkbd)
+  (println "needs segel's vkbd_hold (build segel's test clients, or set VKBD)")
+  (System/exit 2))
+
+(defn be32 [n] (byte-array (map #(unchecked-byte (bit-and 0xff (bit-shift-right n %))) [24 16 8 0])))
+
+(defn png
+  "A W x H RGB PNG with a gradient, its IDAT a zlib stream of stored blocks (no Deflater here)."
+  [w h]
+  (let [stride (inc (* 3 w))
+        raw (byte-array (* h stride))
+        _ (dotimes [y h]
+            (let [row (* y stride)]
+              (dotimes [x w]
+                (let [i (+ row 1 (* 3 x))]
+                  (aset raw i (unchecked-byte (quot (* 255 x) w)))
+                  (aset raw (+ i 1) (unchecked-byte (quot (* 255 y) h)))
+                  (aset raw (+ i 2) (unchecked-byte 160))))))
+        adler (loop [i 0 a 1 s 0]
+                (if (< i (alength raw))
+                  (let [a (rem (+ a (bit-and 0xff (aget raw i))) 65521)] (recur (inc i) a (rem (+ s a) 65521)))
+                  (bit-or (bit-shift-left s 16) a)))
+        z (java.io.ByteArrayOutputStream.)
+        w! (fn [^java.io.ByteArrayOutputStream o ^bytes b] (.write o b 0 (int (alength b))))]
+    (w! z (byte-array [(unchecked-byte 0x78) (unchecked-byte 0x01)]))
+    (loop [off 0]
+      (let [n (min 65535 (- (alength raw) off)) last? (= (+ off n) (alength raw))]
+        (w! z (byte-array [(if last? 1 0) (bit-and n 0xff) (unchecked-byte (bit-shift-right n 8))
+                           (unchecked-byte (bit-and (bit-not n) 0xff)) (unchecked-byte (bit-and (bit-shift-right (bit-not n) 8) 0xff))]))
+        (.write z raw (int off) (int n))
+        (when-not last? (recur (+ off n)))))
+    (w! z (be32 adler))
+    (let [out (java.io.ByteArrayOutputStream.)
+          chunk (fn [typ ^bytes body]
+                  (let [crc (java.util.zip.CRC32.) tb (.getBytes ^String typ "ASCII")]
+                    (w! out (be32 (alength body))) (w! out tb) (w! out body)
+                    (.update crc tb 0 (int (alength tb))) (.update crc body 0 (int (alength body)))
+                    (w! out (be32 (.getValue crc)))))]
+      (w! out (byte-array (map unchecked-byte [137 80 78 71 13 10 26 10])))
+      (chunk "IHDR" (byte-array (concat (be32 w) (be32 h) [8 2 0 0 0])))
+      (chunk "IDAT" (.toByteArray z))
+      (chunk "IEND" (byte-array 0))
+      (.toByteArray out))))
+
+(when (and (= fixture (str root "/pictures")) (not (fs/exists? (str fixture "/z-29.png"))))
+  (fs/delete-tree fixture)
+  (fs/create-dirs fixture)
+  (let [img (png 2400 1600)]
+    ;; gpui keys its image cache by path, so every copy is its own upload.
+    (dotimes [i 30] (fs/write-bytes (format "%s/z-%02d.png" fixture i) img)))
+  (doseq [f ["a-notes.txt" "b-readme.md" "c-todo.org"]]
+    (spit (str fixture "/" f) (str/join "\n" (repeat 40 (str f " line of text"))))))
+
+(def driver (str root "/driver.clj"))
+(spit driver (str "(ns redraw-check (:require [babashka.fs :as fs] [babashka.process :as p] [segel.core :as core] [segel.default :as defaults] [segel.main :as vm]))
+(alter-var-root #'defaults/spawn! (constantly (fn [& _] nil)))
+(def out (System/getenv \"REDRAW_OUT\"))
+(defn pump! [ms] (let [d (+ (System/currentTimeMillis) ms)] (loop [] (doseq [ev (core/step! 2)] (vm/handle-event! ev)) (when (< (System/currentTimeMillis) d) (recur)))))
+(def env {\"WAYLAND_DISPLAY\" (core/socket-name) \"SEGEL_SOCKET\" (core/ipc-path) \"DISPLAY\" \"\"})
+(def kb (p/process [(System/getenv \"VKBD\")] {:extra-env env :err :inherit}))
+(def ready (future (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out kb))))))
+(let [d (+ (System/currentTimeMillis) 5000)] (loop [] (pump! 2) (when (and (not (realized? ready)) (< (System/currentTimeMillis) d)) (recur))))
+(def app (p/process [(System/getenv \"OILFM_BIN\") (System/getenv \"OILFM_DIR\")] {:extra-env env :out :discard :err (str out \"/oilfm.err\")}))
+(let [d (+ (System/currentTimeMillis) 15000)] (loop [] (pump! 200) (when (and (empty? (core/scene-windows)) (< (System/currentTimeMillis) d)) (recur))))
+(pump! 2500)
+(defn shot! [n] (core/screenshot! (str out \"/\" n \".ppm\")) (core/render-now!) (pump! 50))
+(defn key! [code] (core/inject-key! 0 code true) (pump! 10) (core/inject-key! 0 code false) (pump! 25))
+(dotimes [i 33] (key! 36) (shot! (format \"j%02d\" i)))
+(dotimes [i 33] (key! 37) (shot! (format \"k%02d\" i)))
+(p/destroy app) (p/destroy kb) (pump! 300)
+(System/exit 0)"))
+
+(defn magenta
+  "Pure #FF00FF pixels in a binary PPM, sampling every second pixel and row."
+  [path]
+  (let [^bytes data (fs/read-all-bytes path)
+        [fields start] (loop [i 0 fields [] tok nil]
+                         (if (= 4 (count fields)) [fields i]
+                             (let [c (char (aget data i))]
+                               (if (Character/isWhitespace c)
+                                 (recur (inc i) (if tok (conj fields tok) fields) nil)
+                                 (recur (inc i) fields (str tok c))))))
+        w (parse-long (fields 1)) h (parse-long (fields 2))]
+    (loop [y 0 x 0 n 0]
+      (cond (>= y h) n
+            (>= x w) (recur (+ y 2) 0 n)
+            :else (let [i (+ start (* 3 (+ x (* y w))))]
+                    (recur y (+ x 2) (if (and (= -1 (aget data i)) (zero? (aget data (inc i))) (= -1 (aget data (+ i 2)))) (inc n) n)))))))
+
+(println "oilfm" bin "on" fixture "under" segel)
+(def bad
+  (vec (for [r (range rounds)
+             :let [out (str root "/round-" r)
+                   _ (fs/delete-tree out)
+                   _ (fs/create-dirs out)
+                   _ (p/sh {:dir (str (fs/parent vkbd))
+                            :extra-env {"XDG_CONFIG_HOME" (str root "/config") "REDRAW_OUT" out "OILFM_BIN" bin
+                                        "OILFM_DIR" fixture "VKBD" vkbd}}
+                           "timeout" "150" segel "--headless-eval" (str "(load-file \"" driver "\")"))
+                   frames (sort (map str (fs/glob out "*.ppm")))
+                   hits (keep (fn [f] (let [n (magenta f)] (when (pos? n) [(str (fs/file-name f)) n]))) frames)]
+             hit (do (println (str "round " (inc r) ": " (count frames) " frames, " (count hits) " with magenta " (vec hits)))
+                     (when (< (count frames) 60) (println "  too few frames; see" out))
+                     (doseq [f frames :when (not (some #(= (fs/file-name f) (first %)) hits))] (fs/delete f))
+                     hits)]
+         hit)))
+(println (if (empty? bad) "clean: no magenta in any frame" (str (count bad) " frames with magenta; kept under " root)))
+(System/exit (if (empty? bad) 0 1))
