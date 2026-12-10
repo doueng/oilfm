@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Runs cargo in the build profile, the way dusk builds: the binary's RUNPATH points at
 ;; .guix-profile/lib, so dlopen'ed libraries (libwayland-client, libvulkan) and the Vulkan
 ;; drivers come from that profile without LD_LIBRARY_PATH leaking into programs oilfm opens.

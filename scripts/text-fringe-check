@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Checks that oilfm draws text with grayscale antialiasing on the real Hyprland output: opens a
 ;; window on a few plain files, captures it with grim at the monitor's scale (native pixels) and
 ;; counts colour-fringed pixels, the red/blue edges LCD subpixel AA leaves on stems. The theme has

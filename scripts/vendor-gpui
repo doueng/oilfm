@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Puts the part of Zed that oilfm builds at vendor/zed: the workspace manifest, the GPUI crates in
 ;; Cargo.lock and the two fonts GPUI embeds, at the pinned revision, with patches/gpui-*.patch
 ;; applied (a Wayland drag source). Cargo tolerates the missing workspace members.

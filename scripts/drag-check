@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A real drag between two oilfm windows on Hyprland: drags a.txt from one to the other with
 ;; ydotool (needs ydotoold on /run/ydotoold.socket) and screenshots the result, which should show
 ;; "Apply 1 copy?" in the right window. It moves your pointer for a few seconds.
